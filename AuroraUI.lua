@@ -1,6 +1,6 @@
 --[[
     AuroraUI — custom Roblox GUI library
-    v2.3 (Fixed: Right Shift toggle bug via focused textbox check)
+    v3.0 (English version, Sliders removed, Fixed Right Shift, Rebindable, Mobile Toggle)
 ]]
 
 local TweenService     = game:GetService("TweenService")
@@ -154,23 +154,6 @@ local function createChevron(tab, parent, themeKey)
     return holder
 end
 
-local function spawnBackgroundFX(main, theme, lib)
-    local fx = new("Frame", { Name = "BackgroundFX", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 0, Parent = main })
-    for _ = 1, 8 do
-        local size = math.random(70, 170)
-        local isCircle = math.random() > 0.4
-        local startX = math.random(0, 100) / 100
-        local startY = math.random(0, 100) / 100
-
-        local shape = new("Frame", { Size = UDim2.fromOffset(size, size), Position = UDim2.fromScale(startX, startY), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = theme.Accent, BackgroundTransparency = 0.93, BorderSizePixel = 0, Rotation = math.random(0, 360), ZIndex = 0, Parent = fx }, isCircle and { new("UICorner", { CornerRadius = UDim.new(1, 0) }) } or {})
-        lib:Register(shape, "BackgroundColor3", "Accent")
-
-        local targetPos = UDim2.fromScale(math.clamp(startX + math.random(-10, 10) / 100, -0.15, 1.15), math.clamp(startY + math.random(-10, 10) / 100, -0.15, 1.15))
-        playTween(shape, { Position = targetPos, Rotation = shape.Rotation + math.random(30, 90), Size = UDim2.fromOffset(size * 1.15, size * 1.15) }, math.random(9, 17), Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
-    end
-    return fx
-end
-
 --============================================================
 -- WINDOW
 --============================================================
@@ -200,7 +183,7 @@ function Library.new(config)
         Size = UDim2.fromOffset(820, 540),
         Position = UDim2.new(0.5, -410, 0.5, -270),
         BackgroundColor3 = theme.Background,
-        BackgroundTransparency = 0.35,
+        BackgroundTransparency = 0.15,
         BorderSizePixel = 0,
         Parent = self.ScreenGui,
     }, {
@@ -208,30 +191,6 @@ function Library.new(config)
         new("UIStroke", { Color = theme.Accent, Thickness = 1, Transparency = 0.35 }),
     })
     self:Register(self.Main, "BackgroundColor3", "Background")
-
-    self.StrokeGradient = new("UIGradient", {
-        Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, theme.Accent),
-            ColorSequenceKeypoint.new(0.5, Color3.new(1, 1, 1)),
-            ColorSequenceKeypoint.new(1, theme.Accent),
-        }),
-        Parent = self.Main.UIStroke,
-    })
-    do
-        local rotConn
-        rotConn = RunService.Heartbeat:Connect(function(dt)
-            if not self.Main.Parent then rotConn:Disconnect() return end
-            self.StrokeGradient.Rotation = (self.StrokeGradient.Rotation + dt * 25) % 360
-        end)
-    end
-
-    spawnBackgroundFX(self.Main, theme, self)
-
-    local sheen = new("Frame", {
-        Name = "Sheen", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 0, Parent = self.Main,
-    }, {
-        new("UIGradient", { Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.75), NumberSequenceKeypoint.new(0.35, 1), NumberSequenceKeypoint.new(1, 1) }), Rotation = 90 }),
-    })
 
     self.TopBar = new("Frame", { Name = "TopBar", Size = UDim2.new(1, 0, 0, 46), BackgroundTransparency = 1, Parent = self.Main })
     local accentMark = new("Frame", { Size = UDim2.fromOffset(4, 18), Position = UDim2.fromOffset(16, 14), BackgroundColor3 = theme.Accent, BorderSizePixel = 0, Parent = self.TopBar })
@@ -276,14 +235,6 @@ function Library:SetTheme(name)
             playTween(entry.inst, { [entry.prop] = theme[entry.key] }, 0.15)
         end
     end
-
-    if self.StrokeGradient then
-        self.StrokeGradient.Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, theme.Accent),
-            ColorSequenceKeypoint.new(0.5, Color3.new(1, 1, 1)),
-            ColorSequenceKeypoint.new(1, theme.Accent),
-        })
-    end
 end
 
 function Library:Toggle()
@@ -291,51 +242,43 @@ function Library:Toggle()
 end
 
 --------------------------------------------------------------
--- FIXED TOGGLE ENGINE
+-- FIXED TOGGLE ENGINE & MOBILE BUTTON
 --------------------------------------------------------------
 function Library:_setupDeviceToggle()
-    -- Исправлено: Скрипт реагирует на кнопку ВСЕГДА, отменяется только если игрок печатает текст
-    UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    -- Keybind Toggle (PC) - Works flawlessly now
+    UserInputService.InputBegan:Connect(function(input)
         if UserInputService:GetFocusedTextBox() then return end
-        
         if input.KeyCode == self.ToggleKey then
             self:Toggle()
         end
     end)
 
-    -- Дополнительная кнопка для телефонов
-    if UserInputService.TouchEnabled then
-        local theme = Library.Themes[self.ThemeName]
+    -- Mobile Screen Toggle Button (Always Active & Draggable)
+    local theme = Library.Themes[self.ThemeName]
 
-        local btn = new("TextButton", {
-            Name = "MobileToggle",
-            Size = UDim2.fromOffset(46, 46),
-            Position = UDim2.fromOffset(20, 200),
-            BackgroundColor3 = theme.Background,
-            BackgroundTransparency = 0.15,
-            AutoButtonColor = false,
-            Text = "",
-            Parent = self.ScreenGui,
-        }, {
-            new("UICorner", { CornerRadius = UDim.new(0, 4) }),
-            new("UIStroke", { Color = theme.Accent, Thickness = 1, Transparency = 0.3 }),
-        })
-        self:Register(btn, "BackgroundColor3", "Background")
-        self:Register(btn.UIStroke, "Color", "Accent")
+    local mobileBtn = new("TextButton", {
+        Name = "MobileToggle",
+        Size = UDim2.fromOffset(50, 50),
+        Position = UDim2.fromOffset(20, 150),
+        BackgroundColor3 = theme.Background,
+        BackgroundTransparency = 0.1,
+        AutoButtonColor = false,
+        Text = "MENU",
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = theme.Accent,
+        Parent = self.ScreenGui,
+    }, {
+        new("UICorner", { CornerRadius = UDim.new(0, 8) }),
+        new("UIStroke", { Color = theme.Accent, Thickness = 1.5, Transparency = 0.2 }),
+    })
+    self:Register(mobileBtn, "BackgroundColor3", "Background")
+    self:Register(mobileBtn, "TextColor3", "Accent")
+    self:Register(mobileBtn.UIStroke, "Color", "Accent")
 
-        new("Frame", {
-            Size = UDim2.fromOffset(14, 14),
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(0.5, 0.5),
-            BackgroundColor3 = theme.Accent,
-            BorderSizePixel = 0,
-            Parent = btn,
-        })
-
-        makeDraggable(btn, btn, function()
-            self:Toggle()
-        end)
-    end
+    makeDraggable(mobileBtn, mobileBtn, function()
+        self:Toggle()
+    end)
 end
 
 --============================================================
@@ -431,62 +374,6 @@ function Tab:CreateToggle(opts)
     return { Set = function(_, v) state = v; render() end, Get = function() return state end }
 end
 
-function Tab:CreateSlider(opts)
-    opts = opts or {}
-    local min, max = opts.Min or 0, opts.Max or 100
-    local value = math.clamp(opts.Default or min, min, max)
-    local row = elementRow(self, 50)
-    local theme = Library.Themes[self.Library.ThemeName]
-    local label = new("TextLabel", { Text = opts.Name or "Slider", Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = theme.Text, BackgroundTransparency = 1, Size = UDim2.new(1, -50, 0, 20), TextXAlignment = Enum.TextXAlignment.Left, Parent = row })
-    self.Library:Register(label, "TextColor3", "Text")
-    local valueLabel = new("TextLabel", { Text = tostring(value), Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = theme.Accent, BackgroundTransparency = 1, Size = UDim2.new(0, 50, 0, 20), Position = UDim2.new(1, -50, 0, 0), TextXAlignment = Enum.TextXAlignment.Right, Parent = row })
-    self.Library:Register(valueLabel, "TextColor3", "Accent")
-    local hit = new("Frame", { Size = UDim2.new(1, 0, 0, 22), Position = UDim2.new(0, 0, 0, 24), BackgroundTransparency = 1, Parent = row })
-    local bar = new("Frame", { Size = UDim2.new(1, 0, 0, 3), Position = UDim2.new(0, 0, 0.5, -1), BackgroundColor3 = theme.Stroke, BorderSizePixel = 0, Parent = hit })
-    self.Library:Register(bar, "BackgroundColor3", "Stroke")
-    local fill = new("Frame", { Size = UDim2.fromScale((value - min) / (max - min), 1), BackgroundColor3 = theme.Accent, BorderSizePixel = 0, Parent = bar })
-    self.Library:Register(fill, "BackgroundColor3", "Accent")
-    local knob = new("Frame", { Size = UDim2.fromOffset(11, 11), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new((value - min) / (max - min), 0, 0.5, 0), BackgroundColor3 = theme.Accent, BorderSizePixel = 0, Parent = bar }, { new("UICorner", { CornerRadius = UDim.new(1, 0) }) })
-    self.Library:Register(knob, "BackgroundColor3", "Accent")
-    local dragging = false
-    local function update(inputPos)
-        local rel = math.clamp((inputPos.X - hit.AbsolutePosition.X) / hit.AbsoluteSize.X, 0, 1)
-        value = math.floor(min + (max - min) * rel + 0.5)
-        local drawRel = (value - min) / (max - min)
-        fill.Size = UDim2.fromScale(drawRel, 1)
-        knob.Position = UDim2.new(drawRel, 0, 0.5, 0)
-        valueLabel.Text = tostring(value)
-        if opts.Callback then task.spawn(opts.Callback, value) end
-    end
-    hit.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            playTween(knob, { Size = UDim2.fromOffset(14, 14) }, 0.1)
-            update(input.Position)
-        end
-    end)
-    hit.MouseEnter:Connect(function() if not dragging then playTween(knob, { Size = UDim2.fromOffset(13, 13) }, 0.12) end end)
-    hit.MouseLeave:Connect(function() if not dragging then playTween(knob, { Size = UDim2.fromOffset(11, 11) }, 0.12) end end)
-    UserInputService.InputEnded:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-            dragging = false
-            playTween(knob, { Size = UDim2.fromOffset(11, 11) }, 0.12)
-        end
-    end)
-    UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            update(input.Position)
-        end
-    end)
-    return { Set = function(_, v)
-        value = math.clamp(v, min, max)
-        local rel = (value - min) / (max - min)
-        fill.Size = UDim2.fromScale(rel, 1)
-        knob.Position = UDim2.new(rel, 0, 0.5, 0)
-        valueLabel.Text = tostring(value)
-    end, Get = function() return value end }
-end
-
 function Tab:CreateDropdown(opts)
     opts = opts or {}
     local options = opts.Options or {}
@@ -559,6 +446,7 @@ function Tab:CreateKeybind(opts)
     UserInputService.InputBegan:Connect(function(input, gpe)
         if listening and input.UserInputType == Enum.UserInputType.Keyboard then
             bound = input.KeyCode; keyBtn.Text = "[ " .. bound.Name .. " ]"; listening = false
+            if opts.OnRebind then task.spawn(opts.OnRebind, bound) end
         elseif not gpe and input.KeyCode == bound then
             if opts.Callback then task.spawn(opts.Callback) end
         end
