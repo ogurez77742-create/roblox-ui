@@ -2,17 +2,10 @@
     AuroraUI — custom Roblox GUI library (strict / cheat-menu style)
     Single ModuleScript, no external deps.
 
-    v2 changes:
-      - Larger, more transparent window + animated gradient border
-      - Floating/pulsing geometric shapes drifting behind the content
-      - Slider rebuilt: bigger drag hitbox, hover-grow knob, fixed a bug
-        where dragging outside the bar never released (stuck drag)
-      - Dropdown rebuilt: popup now renders on a top-level overlay layer
-        so it no longer gets drawn behind/overlapping the rows under it;
-        opening one dropdown closes any other open one; clicking outside
-        closes it; unicode arrow (tofu glyph) replaced with a drawn
-        vector chevron that flips on open/close
-      - Row hover highlight, toggle bounce easing
+    v2.1 changes (Premium Glass / Purple Accent):
+      - Added 'Premium' theme with deep purple accents.
+      - Increased window transparency to simulate a glassmorphism effect.
+      - Enhanced the UI reflection sheen for a more polished look.
 ]]
 
 local TweenService     = game:GetService("TweenService")
@@ -32,6 +25,14 @@ Library.__index = Library
 -- THEMES
 --============================================================
 Library.Themes = {
+    Premium = { -- NEW: Glassmorphism / Purple Accent
+        Background = Color3.fromRGB(15, 10, 20),
+        Divider    = Color3.fromRGB(255, 255, 255),
+        Stroke     = Color3.fromRGB(75, 50, 110),
+        Text       = Color3.fromRGB(240, 235, 250),
+        SubText    = Color3.fromRGB(150, 140, 170),
+        Accent     = Color3.fromRGB(150, 80, 255), -- Purple
+    },
     Dark = {
         Background = Color3.fromRGB(14, 14, 16),
         Divider    = Color3.fromRGB(255, 255, 255),
@@ -228,7 +229,7 @@ function Library.new(config)
     local self = setmetatable({}, Library)
 
     self.Title      = config.Title or "AURORA"
-    self.ThemeName  = config.Theme or "Dark"
+    self.ThemeName  = config.Theme or "Premium" -- Changed default theme
     self.ToggleKey  = config.ToggleKey or Enum.KeyCode.RightShift
     self.Registry   = {}
     self.Tabs       = {}
@@ -250,7 +251,7 @@ function Library.new(config)
         Size = UDim2.fromOffset(820, 540),
         Position = UDim2.new(0.5, -410, 0.5, -270),
         BackgroundColor3 = theme.Background,
-        BackgroundTransparency = 0.18,
+        BackgroundTransparency = 0.35, -- INCREASED: Better glass effect
         BorderSizePixel = 0,
         Parent = self.ScreenGui,
     }, {
@@ -292,7 +293,7 @@ function Library.new(config)
     }, {
         new("UIGradient", {
             Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0.9),
+                NumberSequenceKeypoint.new(0, 0.75), -- INCREASED: Better reflection for glass
                 NumberSequenceKeypoint.new(0.35, 1),
                 NumberSequenceKeypoint.new(1, 1),
             }),
@@ -559,7 +560,7 @@ function Library:SelectTab(tabObj)
 end
 
 --============================================================
--- ELEMENTS — flat rows with a bottom divider line + hover glow
+-- ELEMENTS
 --============================================================
 local function elementRow(tab, height)
     local theme = Library.Themes[tab.Library.ThemeName]
@@ -737,7 +738,6 @@ function Tab:CreateSlider(opts)
     })
     self.Library:Register(valueLabel, "TextColor3", "Accent")
 
-    -- oversized invisible hit region so grabbing the thin line is easy
     local hit = new("Frame", {
         Size = UDim2.new(1, 0, 0, 22),
         Position = UDim2.new(0, 0, 0, 24),
@@ -799,9 +799,6 @@ function Tab:CreateSlider(opts)
         if not dragging then playTween(knob, { Size = UDim2.fromOffset(11, 11) }, 0.12) end
     end)
 
-    -- fixed bug: previously only `bar.InputEnded` stopped the drag, so
-    -- releasing the mouse after moving off the thin bar left it stuck
-    -- in "dragging" mode. Listening globally always catches the release.
     UserInputService.InputEnded:Connect(function(input)
         if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
             dragging = false
@@ -871,8 +868,6 @@ function Tab:CreateDropdown(opts)
     local chevron = createChevron(self, current, "Accent")
     chevron.Position = UDim2.new(1, -18, 0.5, -6)
 
-    -- popup list lives on the top-level Overlay, NOT inside this row —
-    -- this is what fixes it rendering behind/overlapping rows below it
     local list = new("Frame", {
         BackgroundColor3 = theme.Background,
         BackgroundTransparency = 0.05,
@@ -1128,7 +1123,6 @@ function Tab:CreateColorPicker(opts)
                 dragging = true; set(input.Position)
             end
         end)
-        -- fixed same stuck-drag bug as the slider: release must be caught globally
         UserInputService.InputEnded:Connect(function(input)
             if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
                 dragging = false
