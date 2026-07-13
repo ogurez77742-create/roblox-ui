@@ -1,6 +1,6 @@
 --[[
     AuroraUI — custom Roblox GUI library
-    v2.2 (Fixes: Mobile Toggle, Keybinds, Theme Engine)
+    v2.3 (Fixed: Right Shift toggle bug via focused textbox check)
 ]]
 
 local TweenService     = game:GetService("TweenService")
@@ -98,7 +98,6 @@ local function playTween(...)
     return t
 end
 
--- FIXED: Smart dragging that doesn't block clicks
 local function makeDraggable(handle, frame, onClickCallback)
     local dragging, dragInput, dragStart, startPos
     local moved = false
@@ -115,7 +114,6 @@ local function makeDraggable(handle, frame, onClickCallback)
             conn = input.Changed:Connect(function()
                 if input.UserInputState == Enum.UserInputState.End then
                     dragging = false
-                    -- Если сдвиг минимальный - засчитываем как клик
                     if not moved and onClickCallback then
                         onClickCallback()
                     end
@@ -211,7 +209,6 @@ function Library.new(config)
     })
     self:Register(self.Main, "BackgroundColor3", "Background")
 
-    -- Ссылка на градиент сохранена в self, чтобы менять его цвет при смене темы
     self.StrokeGradient = new("UIGradient", {
         Color = ColorSequence.new({
             ColorSequenceKeypoint.new(0, theme.Accent),
@@ -269,7 +266,6 @@ function Library:Register(inst, prop, themeKey)
     table.insert(self.Registry, { inst = inst, prop = prop, key = themeKey })
 end
 
--- FIXED: Theme system safety and gradient update
 function Library:SetTheme(name)
     local theme = Library.Themes[name]
     if not theme then return end
@@ -295,18 +291,19 @@ function Library:Toggle()
 end
 
 --------------------------------------------------------------
--- FIXED: Device-aware show/hide control
+-- FIXED TOGGLE ENGINE
 --------------------------------------------------------------
 function Library:_setupDeviceToggle()
-    -- Всегда биндим клавишу для ПК / Эмуляторов
+    -- Исправлено: Скрипт реагирует на кнопку ВСЕГДА, отменяется только если игрок печатает текст
     UserInputService.InputBegan:Connect(function(input, gameProcessed)
-        if gameProcessed then return end
+        if UserInputService:GetFocusedTextBox() then return end
+        
         if input.KeyCode == self.ToggleKey then
             self:Toggle()
         end
     end)
 
-    -- Если есть сенсорный экран — дополнительно создаем мобильную кнопку
+    -- Дополнительная кнопка для телефонов
     if UserInputService.TouchEnabled then
         local theme = Library.Themes[self.ThemeName]
 
@@ -335,7 +332,6 @@ function Library:_setupDeviceToggle()
             Parent = btn,
         })
 
-        -- Используем обновленный makeDraggable с коллбеком для клика
         makeDraggable(btn, btn, function()
             self:Toggle()
         end)
@@ -343,7 +339,7 @@ function Library:_setupDeviceToggle()
 end
 
 --============================================================
--- TABS & ELEMENTS (Остальной функционал без изменений)
+-- TABS & ELEMENTS
 --============================================================
 local Tab = {}
 Tab.__index = Tab
