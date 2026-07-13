@@ -2,29 +2,28 @@
     AuroraUI — custom Roblox GUI library (strict / cheat-menu style)
     Single ModuleScript, no external deps.
 
-    Visual style: large window, semi-transparent dark background,
-    flat rows with divider lines, left-accent tab indicator,
-    thin borders instead of filled rounded blocks.
-
-    API is unchanged from the previous version:
-      Window = Library.new({...})
-      Tab    = Window:CreateTab(name)
-      Tab:CreateButton / CreateToggle / CreateSlider / CreateDropdown
-         / CreateTextbox / CreateKeybind / CreateColorPicker / CreateLabel
-      Window:SetTheme(name)
-      Window:Toggle()
-
-    Device-aware show/hide:
-      PC     -> RightShift
-      Mobile -> small draggable square button
+    v2 changes:
+      - Larger, more transparent window + animated gradient border
+      - Floating/pulsing geometric shapes drifting behind the content
+      - Slider rebuilt: bigger drag hitbox, hover-grow knob, fixed a bug
+        where dragging outside the bar never released (stuck drag)
+      - Dropdown rebuilt: popup now renders on a top-level overlay layer
+        so it no longer gets drawn behind/overlapping the rows under it;
+        opening one dropdown closes any other open one; clicking outside
+        closes it; unicode arrow (tofu glyph) replaced with a drawn
+        vector chevron that flips on open/close
+      - Row hover highlight, toggle bounce easing
 ]]
 
 local TweenService     = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui    = LocalPlayer:WaitForChild("PlayerGui")
+
+math.randomseed(tick())
 
 local Library = {}
 Library.__index = Library
@@ -89,10 +88,18 @@ local function new(class, props, children)
     return inst
 end
 
-local function tween(inst, props, time, style, direction)
-    TweenService:Create(inst, TweenInfo.new(time or 0.15,
+local function tween(inst, props, time, style, direction, repeatCount, reverses)
+    return TweenService:Create(inst, TweenInfo.new(time or 0.15,
         style or Enum.EasingStyle.Quad,
-        direction or Enum.EasingDirection.Out), props):Play()
+        direction or Enum.EasingDirection.Out,
+        repeatCount or 0,
+        reverses or false), props)
+end
+
+local function playTween(...)
+    local t = tween(...)
+    t:Play()
+    return t
 end
 
 local function isMobileDevice()
@@ -137,6 +144,82 @@ local function makeDraggable(handle, frame)
     end)
 end
 
+-- small drawn chevron (avoids missing-glyph "tofu" box from unicode arrows)
+local function createChevron(tab, parent, themeKey)
+    local theme = Library.Themes[tab.Library.ThemeName]
+    local holder = new("Frame", {
+        Size = UDim2.fromOffset(12, 12),
+        BackgroundTransparency = 1,
+        Parent = parent,
+    })
+    local left = new("Frame", {
+        Size = UDim2.fromOffset(7, 2),
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, -2),
+        Rotation = -45,
+        BackgroundColor3 = theme[themeKey],
+        BorderSizePixel = 0,
+        Parent = holder,
+    })
+    local right = new("Frame", {
+        Size = UDim2.fromOffset(7, 2),
+        AnchorPoint = Vector2.new(0, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, -2),
+        Rotation = 45,
+        BackgroundColor3 = theme[themeKey],
+        BorderSizePixel = 0,
+        Parent = holder,
+    })
+    tab.Library:Register(left, "BackgroundColor3", themeKey)
+    tab.Library:Register(right, "BackgroundColor3", themeKey)
+    return holder
+end
+
+-- floating / softly pulsing geometric shapes behind the content
+local function spawnBackgroundFX(main, theme, lib)
+    local fx = new("Frame", {
+        Name = "BackgroundFX",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        ClipsDescendants = true,
+        ZIndex = 0,
+        Parent = main,
+    })
+
+    for _ = 1, 8 do
+        local size = math.random(70, 170)
+        local isCircle = math.random() > 0.4
+        local startX = math.random(0, 100) / 100
+        local startY = math.random(0, 100) / 100
+
+        local shape = new("Frame", {
+            Size = UDim2.fromOffset(size, size),
+            Position = UDim2.fromScale(startX, startY),
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundColor3 = theme.Accent,
+            BackgroundTransparency = 0.93,
+            BorderSizePixel = 0,
+            Rotation = math.random(0, 360),
+            ZIndex = 0,
+            Parent = fx,
+        }, isCircle and { new("UICorner", { CornerRadius = UDim.new(1, 0) }) } or {})
+        lib:Register(shape, "BackgroundColor3", "Accent")
+
+        local targetPos = UDim2.fromScale(
+            math.clamp(startX + math.random(-10, 10) / 100, -0.15, 1.15),
+            math.clamp(startY + math.random(-10, 10) / 100, -0.15, 1.15)
+        )
+
+        playTween(shape, {
+            Position = targetPos,
+            Rotation = shape.Rotation + math.random(30, 90),
+            Size = UDim2.fromOffset(size * 1.15, size * 1.15),
+        }, math.random(9, 17), Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+    end
+
+    return fx
+end
+
 --============================================================
 -- WINDOW
 --============================================================
@@ -150,6 +233,7 @@ function Library.new(config)
     self.Registry   = {}
     self.Tabs       = {}
     self.CurrentTab = nil
+    self._activeDropdownClose = nil
 
     local theme = Library.Themes[self.ThemeName]
 
@@ -163,18 +247,58 @@ function Library.new(config)
     -- Main window: large, semi-transparent, sharp corners
     self.Main = new("Frame", {
         Name = "Main",
-        Size = UDim2.fromOffset(780, 520),
-        Position = UDim2.new(0.5, -390, 0.5, -260),
+        Size = UDim2.fromOffset(820, 540),
+        Position = UDim2.new(0.5, -410, 0.5, -270),
         BackgroundColor3 = theme.Background,
-        BackgroundTransparency = 0.12,
+        BackgroundTransparency = 0.18,
         BorderSizePixel = 0,
         Parent = self.ScreenGui,
     }, {
         new("UICorner", { CornerRadius = UDim.new(0, 4) }),
-        new("UIStroke", { Color = theme.Accent, Thickness = 1, Transparency = 0.4 }),
+        new("UIStroke", { Color = theme.Accent, Thickness = 1, Transparency = 0.35 }),
     })
     self:Register(self.Main, "BackgroundColor3", "Background")
-    self:Register(self.Main.UIStroke, "Color", "Accent")
+
+    -- animated gradient running around the border
+    local strokeGradient = new("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, theme.Accent),
+            ColorSequenceKeypoint.new(0.5, Color3.new(1, 1, 1)),
+            ColorSequenceKeypoint.new(1, theme.Accent),
+        }),
+        Parent = self.Main.UIStroke,
+    })
+    do
+        local rotConn
+        rotConn = RunService.Heartbeat:Connect(function(dt)
+            if not self.Main.Parent then
+                rotConn:Disconnect()
+                return
+            end
+            strokeGradient.Rotation = (strokeGradient.Rotation + dt * 25) % 360
+        end)
+    end
+
+    -- floating shapes + top sheen (both sit behind the actual UI content)
+    spawnBackgroundFX(self.Main, theme, self)
+
+    local sheen = new("Frame", {
+        Name = "Sheen",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0,
+        ZIndex = 0,
+        Parent = self.Main,
+    }, {
+        new("UIGradient", {
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.9),
+                NumberSequenceKeypoint.new(0.35, 1),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+            Rotation = 90,
+        }),
+    })
 
     -- Top bar
     self.TopBar = new("Frame", {
@@ -263,6 +387,16 @@ function Library.new(config)
         Parent = self.Main,
     })
 
+    -- top-level overlay used for popups (e.g. dropdown lists) so they
+    -- always render above every row, regardless of scroll position
+    self.Overlay = new("Frame", {
+        Name = "Overlay",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        ZIndex = 50,
+        Parent = self.Main,
+    })
+
     self:_setupDeviceToggle()
     self.Main.Visible = true
 
@@ -279,7 +413,7 @@ function Library:SetTheme(name)
     self.ThemeName = name
     for _, entry in ipairs(self.Registry) do
         if entry.inst and entry.inst.Parent then
-            tween(entry.inst, { [entry.prop] = theme[entry.key] }, 0.15)
+            playTween(entry.inst, { [entry.prop] = theme[entry.key] }, 0.15)
         end
     end
 end
@@ -414,17 +548,18 @@ end
 
 function Library:SelectTab(tabObj)
     local theme = Library.Themes[self.ThemeName]
+    if self._activeDropdownClose then self._activeDropdownClose() end
     for _, t in ipairs(self.Tabs) do
         local active = (t == tabObj)
         t.Page.Visible = active
-        tween(t.Label, { TextColor3 = active and theme.Text or theme.SubText }, 0.15)
-        tween(t.AccentBar, { Size = UDim2.new(0, 3, 0, active and 22 or 0) }, 0.15)
+        playTween(t.Label, { TextColor3 = active and theme.Text or theme.SubText }, 0.15)
+        playTween(t.AccentBar, { Size = UDim2.new(0, 3, 0, active and 22 or 0) }, 0.15)
     end
     self.CurrentTab = tabObj
 end
 
 --============================================================
--- ELEMENTS — flat rows with a bottom divider line
+-- ELEMENTS — flat rows with a bottom divider line + hover glow
 --============================================================
 local function elementRow(tab, height)
     local theme = Library.Themes[tab.Library.ThemeName]
@@ -435,6 +570,19 @@ local function elementRow(tab, height)
     }, {
         new("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
     })
+
+    local hoverBg = new("Frame", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = theme.Accent,
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ZIndex = 0,
+        Parent = row,
+    })
+    tab.Library:Register(hoverBg, "BackgroundColor3", "Accent")
+    row.MouseEnter:Connect(function() playTween(hoverBg, { BackgroundTransparency = 0.94 }, 0.15) end)
+    row.MouseLeave:Connect(function() playTween(hoverBg, { BackgroundTransparency = 1 }, 0.15) end)
+
     local divider = new("Frame", {
         Size = UDim2.new(1, -8, 0, 1),
         Position = UDim2.new(0, 4, 1, -1),
@@ -490,9 +638,9 @@ function Tab:CreateButton(opts)
 
     box.MouseButton1Click:Connect(function()
         local th = Library.Themes[self.Library.ThemeName]
-        tween(box.UIStroke, { Color = th.Accent }, 0.08)
+        playTween(box.UIStroke, { Color = th.Accent }, 0.08)
         task.delay(0.15, function()
-            tween(box.UIStroke, { Color = Library.Themes[self.Library.ThemeName].Stroke }, 0.2)
+            playTween(box.UIStroke, { Color = Library.Themes[self.Library.ThemeName].Stroke }, 0.2)
         end)
         if opts.Callback then task.spawn(opts.Callback) end
     end)
@@ -543,8 +691,8 @@ function Tab:CreateToggle(opts)
 
     local function render()
         local th = Library.Themes[self.Library.ThemeName]
-        tween(box.UIStroke, { Color = state and th.Accent or th.Stroke }, 0.15)
-        tween(fill, { Size = state and UDim2.fromScale(0.55, 0.55) or UDim2.fromScale(0, 0) }, 0.15)
+        playTween(box.UIStroke, { Color = state and th.Accent or th.Stroke }, 0.15)
+        playTween(fill, { Size = state and UDim2.fromScale(0.55, 0.55) or UDim2.fromScale(0, 0) }, 0.22, Enum.EasingStyle.Back)
     end
 
     click.MouseButton1Click:Connect(function()
@@ -561,7 +709,7 @@ function Tab:CreateSlider(opts)
     opts = opts or {}
     local min, max = opts.Min or 0, opts.Max or 100
     local value = math.clamp(opts.Default or min, min, max)
-    local row = elementRow(self, 48)
+    local row = elementRow(self, 50)
     local theme = Library.Themes[self.Library.ThemeName]
 
     local label = new("TextLabel", {
@@ -570,7 +718,7 @@ function Tab:CreateSlider(opts)
         TextSize = 13,
         TextColor3 = theme.Text,
         BackgroundTransparency = 1,
-        Size = UDim2.new(1, -40, 0, 20),
+        Size = UDim2.new(1, -50, 0, 20),
         TextXAlignment = Enum.TextXAlignment.Left,
         Parent = row,
     })
@@ -578,23 +726,31 @@ function Tab:CreateSlider(opts)
 
     local valueLabel = new("TextLabel", {
         Text = tostring(value),
-        Font = Enum.Font.GothamMedium,
+        Font = Enum.Font.GothamBold,
         TextSize = 13,
         TextColor3 = theme.Accent,
         BackgroundTransparency = 1,
-        Size = UDim2.new(0, 40, 0, 20),
-        Position = UDim2.new(1, -40, 0, 0),
+        Size = UDim2.new(0, 50, 0, 20),
+        Position = UDim2.new(1, -50, 0, 0),
         TextXAlignment = Enum.TextXAlignment.Right,
         Parent = row,
     })
     self.Library:Register(valueLabel, "TextColor3", "Accent")
 
+    -- oversized invisible hit region so grabbing the thin line is easy
+    local hit = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 22),
+        Position = UDim2.new(0, 0, 0, 24),
+        BackgroundTransparency = 1,
+        Parent = row,
+    })
+
     local bar = new("Frame", {
-        Size = UDim2.new(1, 0, 0, 2),
-        Position = UDim2.new(0, 0, 0, 30),
+        Size = UDim2.new(1, 0, 0, 3),
+        Position = UDim2.new(0, 0, 0.5, -1),
         BackgroundColor3 = theme.Stroke,
         BorderSizePixel = 0,
-        Parent = row,
+        Parent = hit,
     })
     self.Library:Register(bar, "BackgroundColor3", "Stroke")
 
@@ -607,36 +763,52 @@ function Tab:CreateSlider(opts)
     self.Library:Register(fill, "BackgroundColor3", "Accent")
 
     local knob = new("Frame", {
-        Size = UDim2.fromOffset(10, 10),
+        Size = UDim2.fromOffset(11, 11),
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.new((value - min) / (max - min), 0, 0.5, 0),
         BackgroundColor3 = theme.Accent,
         BorderSizePixel = 0,
         Parent = bar,
-    })
+    }, { new("UICorner", { CornerRadius = UDim.new(1, 0) }) })
     self.Library:Register(knob, "BackgroundColor3", "Accent")
 
     local dragging = false
+
     local function update(inputPos)
-        local rel = math.clamp((inputPos.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
-        value = math.floor(min + (max - min) * rel)
-        fill.Size = UDim2.fromScale(rel, 1)
-        knob.Position = UDim2.new(rel, 0, 0.5, 0)
+        local rel = math.clamp((inputPos.X - hit.AbsolutePosition.X) / hit.AbsoluteSize.X, 0, 1)
+        value = math.floor(min + (max - min) * rel + 0.5)
+        local drawRel = (value - min) / (max - min)
+        fill.Size = UDim2.fromScale(drawRel, 1)
+        knob.Position = UDim2.new(drawRel, 0, 0.5, 0)
         valueLabel.Text = tostring(value)
         if opts.Callback then task.spawn(opts.Callback, value) end
     end
 
-    bar.InputBegan:Connect(function(input)
+    hit.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
+            playTween(knob, { Size = UDim2.fromOffset(14, 14) }, 0.1)
             update(input.Position)
         end
     end)
-    bar.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+
+    hit.MouseEnter:Connect(function()
+        if not dragging then playTween(knob, { Size = UDim2.fromOffset(13, 13) }, 0.12) end
+    end)
+    hit.MouseLeave:Connect(function()
+        if not dragging then playTween(knob, { Size = UDim2.fromOffset(11, 11) }, 0.12) end
+    end)
+
+    -- fixed bug: previously only `bar.InputEnded` stopped the drag, so
+    -- releasing the mouse after moving off the thin bar left it stuck
+    -- in "dragging" mode. Listening globally always catches the release.
+    UserInputService.InputEnded:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
             dragging = false
+            playTween(knob, { Size = UDim2.fromOffset(11, 11) }, 0.12)
         end
     end)
+
     UserInputService.InputChanged:Connect(function(input)
         if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
             update(input.Position)
@@ -658,10 +830,10 @@ function Tab:CreateDropdown(opts)
     local options = opts.Options or {}
     local selected = opts.Default or options[1]
     local open = false
+    local blocker = nil
 
     local row = elementRow(self, 40)
     local theme = Library.Themes[self.Library.ThemeName]
-    row.ClipsDescendants = false
 
     local label = new("TextLabel", {
         Text = opts.Name or "Dropdown",
@@ -676,33 +848,82 @@ function Tab:CreateDropdown(opts)
     self.Library:Register(label, "TextColor3", "Text")
 
     local current = new("TextButton", {
-        Text = tostring(selected) .. "  ▾",
+        Text = "",
+        BackgroundTransparency = 1,
+        Size = UDim2.new(0.5, 0, 0, 40),
+        Position = UDim2.new(0.5, 0, 0, 0),
+        AutoButtonColor = false,
+        Parent = row,
+    })
+
+    local currentLabel = new("TextLabel", {
+        Text = tostring(selected),
         Font = Enum.Font.Gotham,
         TextSize = 13,
         TextColor3 = theme.Accent,
         BackgroundTransparency = 1,
-        Size = UDim2.new(0.5, 0, 0, 40),
-        Position = UDim2.new(0.5, 0, 0, 0),
+        Size = UDim2.new(1, -18, 1, 0),
         TextXAlignment = Enum.TextXAlignment.Right,
-        AutoButtonColor = false,
-        Parent = row,
+        Parent = current,
     })
-    self.Library:Register(current, "TextColor3", "Accent")
+    self.Library:Register(currentLabel, "TextColor3", "Accent")
 
+    local chevron = createChevron(self, current, "Accent")
+    chevron.Position = UDim2.new(1, -18, 0.5, -6)
+
+    -- popup list lives on the top-level Overlay, NOT inside this row —
+    -- this is what fixes it rendering behind/overlapping rows below it
     local list = new("Frame", {
-        Size = UDim2.new(1, 0, 0, #options * 26),
-        Position = UDim2.new(0, 0, 1, 2),
         BackgroundColor3 = theme.Background,
         BackgroundTransparency = 0.05,
         Visible = false,
-        ZIndex = 5,
-        Parent = row,
+        ZIndex = 2,
+        Parent = self.Library.Overlay,
     }, {
-        new("UIStroke", { Color = theme.Stroke, Thickness = 1 }),
+        new("UICorner", { CornerRadius = UDim.new(0, 3) }),
+        new("UIStroke", { Color = theme.Accent, Thickness = 1, Transparency = 0.4 }),
         new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }),
     })
     self.Library:Register(list, "BackgroundColor3", "Background")
-    self.Library:Register(list.UIStroke, "Color", "Stroke")
+    self.Library:Register(list.UIStroke, "Color", "Accent")
+
+    local function closeDropdown()
+        open = false
+        list.Visible = false
+        playTween(chevron, { Rotation = 0 }, 0.15)
+        if blocker then
+            blocker:Destroy()
+            blocker = nil
+        end
+        if self.Library._activeDropdownClose == closeDropdown then
+            self.Library._activeDropdownClose = nil
+        end
+    end
+
+    local function openDropdown()
+        if self.Library._activeDropdownClose then
+            self.Library._activeDropdownClose()
+        end
+
+        local mainAbs = self.Library.Main.AbsolutePosition
+        local rowAbs = row.AbsolutePosition
+        list.Position = UDim2.fromOffset(rowAbs.X - mainAbs.X, rowAbs.Y - mainAbs.Y + row.AbsoluteSize.Y + 2)
+        list.Size = UDim2.fromOffset(row.AbsoluteSize.X, #options * 26)
+        list.Visible = true
+        open = true
+        playTween(chevron, { Rotation = 180 }, 0.15)
+
+        blocker = new("TextButton", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            Text = "",
+            ZIndex = 1,
+            Parent = self.Library.Overlay,
+        })
+        blocker.MouseButton1Click:Connect(closeDropdown)
+
+        self.Library._activeDropdownClose = closeDropdown
+    end
 
     for _, opt in ipairs(options) do
         local optBtn = new("TextButton", {
@@ -713,25 +934,26 @@ function Tab:CreateDropdown(opts)
             TextXAlignment = Enum.TextXAlignment.Left,
             BackgroundTransparency = 1,
             Size = UDim2.new(1, 0, 0, 26),
-            ZIndex = 5,
+            ZIndex = 2,
             Parent = list,
         })
         self.Library:Register(optBtn, "TextColor3", "Text")
         optBtn.MouseButton1Click:Connect(function()
             selected = opt
-            current.Text = tostring(opt) .. "  ▾"
-            list.Visible = false
-            open = false
+            currentLabel.Text = tostring(opt)
+            closeDropdown()
             if opts.Callback then task.spawn(opts.Callback, opt) end
         end)
     end
 
     current.MouseButton1Click:Connect(function()
-        open = not open
-        list.Visible = open
+        if open then closeDropdown() else openDropdown() end
     end)
 
-    return { Set = function(_, v) selected = v; current.Text = tostring(v) .. "  ▾" end, Get = function() return selected end }
+    return {
+        Set = function(_, v) selected = v; currentLabel.Text = tostring(v) end,
+        Get = function() return selected end,
+    }
 end
 
 -- Textbox -----------------------------------------------------------
@@ -824,7 +1046,10 @@ function Tab:CreateKeybind(opts)
         end
     end)
 
-    return { Set = function(_, keyCode) bound = keyCode; keyBtn.Text = "[ " .. keyCode.Name .. " ]" end, Get = function() return bound end }
+    return {
+        Set = function(_, keyCode) bound = keyCode; keyBtn.Text = "[ " .. keyCode.Name .. " ]" end,
+        Get = function() return bound end,
+    }
 end
 
 -- Color picker (RGB sliders) -----------------------------------------
@@ -903,8 +1128,9 @@ function Tab:CreateColorPicker(opts)
                 dragging = true; set(input.Position)
             end
         end)
-        track.InputEnded:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        -- fixed same stuck-drag bug as the slider: release must be caught globally
+        UserInputService.InputEnded:Connect(function(input)
+            if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
                 dragging = false
             end
         end)
